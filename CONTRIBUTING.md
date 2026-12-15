@@ -6,7 +6,7 @@ Thank you for your interest in contributing to Astonish! This document provides 
 
 ### Prerequisites
 
-- **Go 1.25+** (toolchain 1.26+)
+- **Go 1.26+** (the version required by `go.mod`)
 - **Node.js 24+** with npm
 - **Make** (for build automation)
 - **golangci-lint v2.12.x** (must match CI — see `.golangci-version` / `.github/workflows/lint.yml`)
@@ -68,6 +68,9 @@ See [AGENTS.md](AGENTS.md) for a detailed breakdown. Key directories:
 ## Testing
 
 ```bash
+# Run all Go tests and the frontend Vitest suite
+make test
+
 # Run all Go tests
 go test ./...
 
@@ -86,9 +89,13 @@ go test -race ./pkg/tools
 # Lint the Go code (config verify + run; version must match .golangci-version)
 make lint
 
-# Lint the React frontend
+# Frontend tests, type check, and lint
+cd web && npm test
+cd web && npm run typecheck
 cd web && npm run lint
 ```
+
+See [AGENTS.md](AGENTS.md) and [docs/architecture/testing.md](docs/architecture/testing.md) for the test tiers (pull-request, controlled integration, and E2E suites).
 
 Pre-commit runs the same golangci-lint checks when Go or lint-config files are staged. Commits fail if golangci-lint is missing or the wrong minor version is installed (use `git commit --no-verify` only when necessary).
 
@@ -98,9 +105,12 @@ Pre-commit runs the same golangci-lint checks when Go or lint-config files are s
 - Focus on core business logic (agent execution, tools, config)
 - Use table-driven tests where appropriate
 - Test files: `*_test.go` in the same package
-- Use `os.MkdirTemp` with `t.Cleanup` for temporary files
+- Use `t.TempDir()` (or a temporary directory removed with `t.Cleanup`) for temporary files
+- Add or update Vitest coverage for frontend behavior changes
 
 ## Code Style
+
+Subsystem-specific rules live in nested `AGENTS.md` files (for example [pkg/store/AGENTS.md](pkg/store/AGENTS.md)). Read the closest one before changing a subsystem; it overrides the general guidance here.
 
 ### Go
 
@@ -111,19 +121,19 @@ Pre-commit runs the same golangci-lint checks when Go or lint-config files are s
 - **Comments**: avoid unless complex or non-obvious
 - **Linting**: `golangci-lint run` (runs automatically via pre-commit hook)
 
-### React/JSX
+### React/TypeScript
 
-- Functional components with hooks, one per file
-- Tailwind CSS v4 for styling
-- No TypeScript — JSX only
-- ESLint config in `web/eslint.config.js`
+- New UI files are `.tsx`; legacy `.jsx` files remain but should not be copied as a starting point
+- Functional components with hooks; one main component per file, default-exported
+- Tailwind CSS v4 semantic tokens and the local primitives in `web/src/components/ui/` (see [docs/architecture/studio-ui-system.md](docs/architecture/studio-ui-system.md))
+- ESLint config in `web/lint-tool/eslint.config.js` (re-exported by `web/eslint.config.js`)
 
 ## Pull Request Process
 
 1. Create a feature branch from `main`
 2. Make your changes with clear, focused commits
-3. Ensure all tests pass: `go test ./...`
-4. Ensure lint is clean: `golangci-lint run` and `cd web && npm run lint`
+3. Ensure all tests pass: `make test` (Go and frontend)
+4. Ensure lint and types are clean: `make lint`, `cd web && npm run lint`, and `cd web && npm run typecheck`
 5. Write a descriptive PR title and summary
 6. Request review
 
@@ -132,9 +142,9 @@ Pre-commit runs the same golangci-lint checks when Go or lint-config files are s
 ```bash
 # Full validation
 make build-all
-go test ./...
-golangci-lint run
-cd web && npm run lint
+make test
+make lint
+cd web && npm run lint && npm run typecheck
 ```
 
 ## Adding New Components
