@@ -3,7 +3,9 @@ package web
 import (
 	"embed"
 	"io/fs"
-	"sort"
+	"strings"
+
+	"golang.org/x/mod/semver"
 )
 
 //go:embed all:dist
@@ -72,10 +74,9 @@ func resolveDistFS() fs.FS {
 		}
 	}
 
-	// If there are versioned subdirectories, pick the latest (lexicographic sort works for semver)
+	// If there are versioned subdirectories, pick the latest version.
 	if len(dirs) > 0 {
-		sort.Strings(dirs)
-		versionDir := dirs[len(dirs)-1]
+		versionDir := latestVersionDir(dirs)
 		subFS, err := fs.Sub(distFS, "dist/"+versionDir)
 		if err != nil {
 			return nil
@@ -93,4 +94,25 @@ func resolveDistFS() fs.FS {
 	}
 
 	return nil
+}
+
+// latestVersionDir returns the name of the newest versioned build directory.
+// Names are compared as semantic versions, so 2.10.0 is newer than 2.9.0 and
+// a release is newer than its pre-releases. Names that are not versions rank
+// below every version and are ordered lexically among themselves.
+func latestVersionDir(dirs []string) string {
+	var latest string
+	for i, dir := range dirs {
+		if i == 0 || compareVersionDirs(dir, latest) > 0 {
+			latest = dir
+		}
+	}
+	return latest
+}
+
+func compareVersionDirs(a, b string) int {
+	if c := semver.Compare("v"+a, "v"+b); c != 0 {
+		return c
+	}
+	return strings.Compare(a, b)
 }
