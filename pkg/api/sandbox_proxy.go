@@ -347,15 +347,47 @@ func (m *PortProxyManager) allocatePort() (int, error) {
 	return 0, fmt.Errorf("no free host ports in range %d-%d", portRangeStart, portRangeEnd-1)
 }
 
+// Hooks for StartProxy's sandbox lookups, replaced in tests.
+var (
+	portProxySessionCheck = ensureNamedSessionRunning
+	portProxyDialID       = namedProxyDialID
+)
+
+// namedProxyDialID returns the ID to dial for a proxied container. The
+// listener has no user request, so it dials the session ID when the name is
+// already a registered session; otherwise it keeps the name for backends that
+// were started without a registry (personal mode and unit tests).
+func namedProxyDialID(containerName string) string {
+	if reg, err := sandbox.NewSessionRegistry(); err == nil && reg != nil {
+		if resolved, ok := reg.ResolveSessionID(containerName); ok && resolved != "" {
+			return resolved
+		}
+	}
+	return containerName
+}
+
 // StartProxy starts a per-port reverse proxy listener for a container port.
 // Returns the allocated host port. If already running, returns the existing port.
 func (m *PortProxyManager) StartProxy(containerName string, containerPort int) (int, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	key := proxyKey(containerName, containerPort)
 
 	// Already running?
+	if hostPort := m.GetHostPort(containerName, containerPort); hostPort != 0 {
+		return hostPort, nil
+	}
+
+	// The session check and dial ID lookup go to the sandbox backend and the
+	// session registry, so they run without m.mu: proxies of other containers
+	// must not wait for them.
+	if err := portProxySessionCheck(containerName); err != nil {
+		return 0, fmt.Errorf("sandbox unavailable: %w", err)
+	}
+	dialID := portProxyDialID(containerName)
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	// Another call may have started the proxy while the lock was released.
 	if entry, ok := m.entries[key]; ok {
 		return entry.hostPort, nil
 	}
@@ -364,19 +396,6 @@ func (m *PortProxyManager) StartProxy(containerName string, containerPort int) (
 	hostPort, err := m.allocatePort()
 	if err != nil {
 		return 0, err
-	}
-
-	if err := ensureNamedSessionRunning(containerName); err != nil {
-		return 0, fmt.Errorf("sandbox unavailable: %w", err)
-	}
-	// The listener has no user request. Dial the session ID when the name is
-	// already a registered session; otherwise keep the name for backends that
-	// were started without a registry (personal mode and unit tests).
-	dialID := containerName
-	if reg, regErr := sandbox.NewSessionRegistry(); regErr == nil && reg != nil {
-		if resolved, ok := reg.ResolveSessionID(containerName); ok && resolved != "" {
-			dialID = resolved
-		}
 	}
 
 	tunnelTarget := fmt.Sprintf("http://127.0.0.1:%d", containerPort)
