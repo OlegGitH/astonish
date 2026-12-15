@@ -139,6 +139,16 @@ func isPlatformMode(r *http.Request) bool {
 	return svc != nil && svc.Mode == store.ModePlatform
 }
 
+// effectiveOrgSlug returns the organization slug for the current request.
+// In platform mode, this is read from the TenantContext (set by auth middleware).
+// In personal mode, this returns an empty string.
+func effectiveOrgSlug(r *http.Request) string {
+	if tc := store.TenantContextFrom(r.Context()); tc != nil {
+		return tc.OrgSlug
+	}
+	return ""
+}
+
 // effectiveTeamSlug returns the team slug for the current request.
 // In platform mode, this is read from the TenantContext (set by auth middleware).
 // In personal mode, this returns an empty string.

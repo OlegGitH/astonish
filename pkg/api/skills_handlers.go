@@ -24,25 +24,35 @@ import (
 // abuse (each validation triggers an LLM call with cost implications).
 var (
 	validationRateMu    sync.Mutex
-	validationRateMap   = make(map[string]time.Time) // key: "scope:name"
+	validationRateMap   = make(map[string]time.Time) // key: skillValidationKey
 	validationRateLimit = 60 * time.Second
 )
 
-// canValidateSkill checks if a skill can be validated (rate limit not exceeded).
-// Returns true if allowed, false if rate-limited.
+// skillValidationKey builds the rate-limit key for a skill.
 //
 // The key is tenant-scoped to prevent cross-tenant collisions in multi-tenant
-// deployments. Empty scope normalizes to "team" (the default). Note that "team"
-// and "org" are distinct skill namespaces (different stores, different data), so
-// the same skill name in different scopes legitimately needs separate rate slots.
-func canValidateSkill(teamSlug, scope, name string) bool {
+// deployments. Team slugs are unique only within an organization, so the key
+// includes the organization as well as the team. Empty scope normalizes to
+// "team" (the default). Note that "team" and "org" are distinct skill
+// namespaces (different stores, different data), so the same skill name in
+// different scopes legitimately needs separate rate slots.
+func skillValidationKey(orgSlug, teamSlug, scope, name string) string {
 	if scope == "" {
 		scope = "team"
+	}
+	if orgSlug == "" {
+		orgSlug = "_"
 	}
 	if teamSlug == "" {
 		teamSlug = "_"
 	}
-	key := teamSlug + ":" + scope + ":" + name
+	return orgSlug + ":" + teamSlug + ":" + scope + ":" + name
+}
+
+// canValidateSkill checks if a skill can be validated (rate limit not exceeded).
+// Returns true if allowed, false if rate-limited.
+func canValidateSkill(orgSlug, teamSlug, scope, name string) bool {
+	key := skillValidationKey(orgSlug, teamSlug, scope, name)
 	validationRateMu.Lock()
 	defer validationRateMu.Unlock()
 
@@ -64,14 +74,8 @@ func canValidateSkill(teamSlug, scope, name string) bool {
 
 // recordSkillValidation starts the cooldown after a validation result has been
 // successfully persisted. Failed or unavailable validations must be retryable.
-func recordSkillValidation(teamSlug, scope, name string) {
-	if scope == "" {
-		scope = "team"
-	}
-	if teamSlug == "" {
-		teamSlug = "_"
-	}
-	key := teamSlug + ":" + scope + ":" + name
+func recordSkillValidation(orgSlug, teamSlug, scope, name string) {
+	key := skillValidationKey(orgSlug, teamSlug, scope, name)
 	validationRateMu.Lock()
 	defer validationRateMu.Unlock()
 	validationRateMap[key] = time.Now()
@@ -1421,7 +1425,7 @@ func ValidateSkillHandler(w http.ResponseWriter, r *http.Request) {
 
 	// Rate limiting runs only after authorization so callers cannot learn whether
 	// a skill in another scope was recently validated.
-	if !canValidateSkill(effectiveTeamSlug(r), scope, name) {
+	if !canValidateSkill(effectiveOrgSlug(r), effectiveTeamSlug(r), scope, name) {
 		respondError(w, http.StatusTooManyRequests, "skill was validated recently — please wait before retrying")
 		return
 	}
@@ -1498,7 +1502,7 @@ func ValidateSkillHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	recordSkillValidation(effectiveTeamSlug(r), scope, name)
+	recordSkillValidation(effectiveOrgSlug(r), effectiveTeamSlug(r), scope, name)
 	respondJSON(w, http.StatusOK, ValidateSkillResponse{
 		Status:           "ok",
 		ValidationStatus: newStatus,
