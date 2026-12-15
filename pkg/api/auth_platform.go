@@ -142,8 +142,12 @@ func (pa *PlatformAuth) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Normalise once so the duplicate check, the stored row and the login
+	// lookup all use the same form of the address.
+	email := strings.ToLower(strings.TrimSpace(req.Email))
+
 	// Validate input
-	if err := validateEmail(req.Email); err != nil {
+	if err := validateEmail(email); err != nil {
 		respondError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -173,7 +177,7 @@ func (pa *PlatformAuth) handleRegister(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Check if email is already taken
-	existing, _ := pa.pgStore.Users().GetByEmail(ctx, req.Email)
+	existing, _ := pa.pgStore.Users().GetByEmail(ctx, email)
 	if existing != nil {
 		respondError(w, http.StatusConflict, "email already registered")
 		return
@@ -197,7 +201,7 @@ func (pa *PlatformAuth) handleRegister(w http.ResponseWriter, r *http.Request) {
 	// Create user
 	user := &store.User{
 		ID:           uuid.New().String(),
-		Email:        strings.ToLower(strings.TrimSpace(req.Email)),
+		Email:        email,
 		DisplayName:  strings.TrimSpace(req.DisplayName),
 		PasswordHash: string(hash),
 		Status:       initialStatus,
