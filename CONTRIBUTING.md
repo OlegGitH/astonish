@@ -2,6 +2,13 @@
 
 Thank you for your interest in contributing to Astonish! This document provides the information you need to get started.
 
+Astonish is an SAP open source project, so the [SAP contribution guidelines](https://github.com/SAP/.github/blob/main/CONTRIBUTING.md) apply as well. In short:
+
+- **Discuss larger changes first.** Bug fixes are welcome directly; for a new feature or a major change, open an issue so the maintainers can confirm it fits the project before you invest the effort.
+- **Developer Certificate of Origin (DCO).** Your first pull request asks you to accept the DCO through an automated CLA assistant check. SAP uses [the standard DCO text of the Linux Foundation](https://developercertificate.org/).
+- **AI-generated code.** If you use generative AI for a contribution, follow the [guideline for AI-generated code contributions to SAP Open Source Software Projects](https://github.com/SAP/.github/blob/main/CONTRIBUTING_USING_GENAI.md).
+- **Code of Conduct.** Please adhere to the [Code of Conduct](https://github.com/SAP/.github/blob/main/CODE_OF_CONDUCT.md).
+
 ## Development Setup
 
 ### Prerequisites
@@ -162,7 +169,9 @@ cd web && npm run lint
 
 ## Reporting Issues
 
-Please open an issue on GitHub with:
+**Security vulnerabilities:** please do not report them through public GitHub issues. Follow the [SAP security policy](https://github.com/SAP/.github/blob/main/SECURITY.md) instead.
+
+For bugs and feature requests, please open an issue on GitHub with:
 - A clear description of the problem or feature request
 - Steps to reproduce (for bugs)
 - Expected vs actual behavior
