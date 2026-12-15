@@ -330,21 +330,21 @@ func proxyKey(containerName string, containerPort int) string {
 	return fmt.Sprintf("%s:%d", containerName, containerPort)
 }
 
-// allocatePort finds the next free host port in the range.
-func (m *PortProxyManager) allocatePort() (int, error) {
+// listenInRange binds the first free host port in the range that the manager
+// does not already use. The listener is returned open, so no other process can
+// take the port between choosing it and serving on it.
+func (m *PortProxyManager) listenInRange() (net.Listener, int, error) {
 	for p := portRangeStart; p < portRangeEnd; p++ {
 		if m.used[p] {
 			continue
 		}
-		// Try to bind to verify it's actually free
 		ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", p))
 		if err != nil {
 			continue // port in use by something else
 		}
-		ln.Close()
-		return p, nil
+		return ln, p, nil
 	}
-	return 0, fmt.Errorf("no free host ports in range %d-%d", portRangeStart, portRangeEnd-1)
+	return nil, 0, fmt.Errorf("no free host ports in range %d-%d", portRangeStart, portRangeEnd-1)
 }
 
 // StartProxy starts a per-port reverse proxy listener for a container port.
@@ -360,12 +360,6 @@ func (m *PortProxyManager) StartProxy(containerName string, containerPort int) (
 		return entry.hostPort, nil
 	}
 
-	// Allocate a host port
-	hostPort, err := m.allocatePort()
-	if err != nil {
-		return 0, err
-	}
-
 	if err := ensureNamedSessionRunning(containerName); err != nil {
 		return 0, fmt.Errorf("sandbox unavailable: %w", err)
 	}
@@ -377,6 +371,12 @@ func (m *PortProxyManager) StartProxy(containerName string, containerPort int) (
 		if resolved, ok := reg.ResolveSessionID(containerName); ok && resolved != "" {
 			dialID = resolved
 		}
+	}
+
+	// Bind the host port now; the server below serves on this listener.
+	ln, hostPort, err := m.listenInRange()
+	if err != nil {
+		return 0, err
 	}
 
 	tunnelTarget := fmt.Sprintf("http://127.0.0.1:%d", containerPort)
@@ -431,9 +431,9 @@ func (m *PortProxyManager) StartProxy(containerName string, containerPort int) (
 
 	slog.Info("starting listener", "component", "sandbox-proxy", "host_port", hostPort, "container_port", containerPort, "container", containerName)
 
-	// Start listener in background
+	// Serve on the bound listener in background
 	go func() {
-		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			slog.Error("listener error", "component", "sandbox-proxy", "host_port", hostPort, "error", err)
 		}
 	}()
