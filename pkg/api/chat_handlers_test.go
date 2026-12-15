@@ -602,12 +602,13 @@ func withSkillValidationLLM(t *testing.T, provider skills.LLMProvider) {
 func resetSkillValidationRateLimit(t *testing.T) {
 	t.Helper()
 	validationRateMu.Lock()
-	previous := validationRateMap
+	previous, previousInFlight := validationRateMap, validationInFlight
 	validationRateMap = make(map[string]time.Time)
+	validationInFlight = make(map[string]bool)
 	validationRateMu.Unlock()
 	t.Cleanup(func() {
 		validationRateMu.Lock()
-		validationRateMap = previous
+		validationRateMap, validationInFlight = previous, previousInFlight
 		validationRateMu.Unlock()
 	})
 }

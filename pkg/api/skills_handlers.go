@@ -22,33 +22,46 @@ import (
 
 // validationRateLimit tracks the last validation time per skill to prevent
 // abuse (each validation triggers an LLM call with cost implications).
+// validationInFlight marks skills whose validation is currently running, so
+// concurrent requests cannot each start one.
 var (
 	validationRateMu    sync.Mutex
-	validationRateMap   = make(map[string]time.Time) // key: "scope:name"
+	validationRateMap   = make(map[string]time.Time) // key: skillValidationKey
+	validationInFlight  = make(map[string]bool)      // key: skillValidationKey
 	validationRateLimit = 60 * time.Second
 )
 
-// canValidateSkill checks if a skill can be validated (rate limit not exceeded).
-// Returns true if allowed, false if rate-limited.
+// skillValidationKey builds the rate-limit key for a skill.
 //
 // The key is tenant-scoped to prevent cross-tenant collisions in multi-tenant
 // deployments. Empty scope normalizes to "team" (the default). Note that "team"
 // and "org" are distinct skill namespaces (different stores, different data), so
 // the same skill name in different scopes legitimately needs separate rate slots.
-func canValidateSkill(teamSlug, scope, name string) bool {
+func skillValidationKey(teamSlug, scope, name string) string {
 	if scope == "" {
 		scope = "team"
 	}
 	if teamSlug == "" {
 		teamSlug = "_"
 	}
-	key := teamSlug + ":" + scope + ":" + name
+	return teamSlug + ":" + scope + ":" + name
+}
+
+// beginSkillValidation reserves a skill for validation. It returns ok=false
+// (rate-limited) while another validation of the same skill is running, or
+// until validationRateLimit has passed since its last successful one.
+// When ok is true the caller must call finish once the validation ends:
+// finish(true) starts the cooldown after the result has been persisted, and
+// finish(false) releases the skill so that a failed or unavailable
+// validation can be retried at once.
+func beginSkillValidation(teamSlug, scope, name string) (finish func(succeeded bool), ok bool) {
+	key := skillValidationKey(teamSlug, scope, name)
 	validationRateMu.Lock()
 	defer validationRateMu.Unlock()
 
+	now := time.Now()
 	// Prune stale entries (simple inline cleanup — at most once per call)
 	if len(validationRateMap) > 1000 {
-		now := time.Now()
 		for k, v := range validationRateMap {
 			if now.Sub(v) > 5*time.Minute {
 				delete(validationRateMap, k)
@@ -56,25 +69,25 @@ func canValidateSkill(teamSlug, scope, name string) bool {
 		}
 	}
 
-	if last, ok := validationRateMap[key]; ok {
-		return time.Since(last) >= validationRateLimit
+	if validationInFlight[key] {
+		return nil, false
 	}
-	return true
-}
+	if last, found := validationRateMap[key]; found && now.Sub(last) < validationRateLimit {
+		return nil, false
+	}
+	validationInFlight[key] = true
 
-// recordSkillValidation starts the cooldown after a validation result has been
-// successfully persisted. Failed or unavailable validations must be retryable.
-func recordSkillValidation(teamSlug, scope, name string) {
-	if scope == "" {
-		scope = "team"
-	}
-	if teamSlug == "" {
-		teamSlug = "_"
-	}
-	key := teamSlug + ":" + scope + ":" + name
-	validationRateMu.Lock()
-	defer validationRateMu.Unlock()
-	validationRateMap[key] = time.Now()
+	var once sync.Once
+	return func(succeeded bool) {
+		once.Do(func() {
+			validationRateMu.Lock()
+			defer validationRateMu.Unlock()
+			delete(validationInFlight, key)
+			if succeeded {
+				validationRateMap[key] = time.Now()
+			}
+		})
+	}, true
 }
 
 var skillValidationLLMProvider = getValidationLLMProvider
@@ -1421,10 +1434,13 @@ func ValidateSkillHandler(w http.ResponseWriter, r *http.Request) {
 
 	// Rate limiting runs only after authorization so callers cannot learn whether
 	// a skill in another scope was recently validated.
-	if !canValidateSkill(effectiveTeamSlug(r), scope, name) {
+	finishValidation, ok := beginSkillValidation(effectiveTeamSlug(r), scope, name)
+	if !ok {
 		respondError(w, http.StatusTooManyRequests, "skill was validated recently — please wait before retrying")
 		return
 	}
+	validated := false
+	defer func() { finishValidation(validated) }()
 
 	// Load skill content
 	skill, err := skillStore.Get(r.Context(), name)
@@ -1498,7 +1514,7 @@ func ValidateSkillHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	recordSkillValidation(effectiveTeamSlug(r), scope, name)
+	validated = true
 	respondJSON(w, http.StatusOK, ValidateSkillResponse{
 		Status:           "ok",
 		ValidationStatus: newStatus,
