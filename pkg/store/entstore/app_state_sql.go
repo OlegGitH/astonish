@@ -3,11 +3,14 @@ package entstore
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/SAP/astonish/pkg/store"
 )
@@ -117,20 +120,12 @@ func (s *pgAppStateSQLStore) Exec(ctx context.Context, appSlug, sqlStr string, p
 	// For INSERT statements, try to get lastInsertId via RETURNING.
 	upperSQL := strings.TrimSpace(strings.ToUpper(sqlStr))
 	if strings.HasPrefix(upperSQL, "INSERT") && !strings.Contains(upperSQL, "RETURNING") {
-		sqlStr = sqlStr + " RETURNING id"
-		var lastID int64
-		err := conn.QueryRowContext(ctx, sqlStr, params...).Scan(&lastID) // CodeQL[go/sql-injection]: sqlStr is intentionally caller-provided raw SQL for per-app sandbox execution
-		if err != nil {
-			// If RETURNING id fails (no id column), fall back to regular exec.
-			sqlStr = strings.TrimSuffix(sqlStr, " RETURNING id")
-			res, execErr := conn.ExecContext(ctx, sqlStr, params...) // CodeQL[go/sql-injection]: sqlStr is intentionally caller-provided raw SQL for per-app sandbox execution
-			if execErr != nil {
-				return 0, 0, execErr
-			}
-			ra, _ := res.RowsAffected()
-			return ra, 0, nil
+		ra, lastID, err := insertReturningID(ctx, conn, sqlStr, params)
+		if !errors.Is(err, errReturningIDNotApplicable) {
+			return ra, lastID, err
 		}
-		return 1, lastID, nil
+		// PostgreSQL rejected the statement before running it (for example,
+		// the table has no id column), so running it unchanged is safe.
 	}
 
 	res, err := conn.ExecContext(ctx, sqlStr, params...) // CodeQL[go/sql-injection]: sqlStr is intentionally caller-provided raw SQL for per-app sandbox execution
@@ -140,6 +135,59 @@ func (s *pgAppStateSQLStore) Exec(ctx context.Context, appSlug, sqlStr string, p
 	ra, _ := res.RowsAffected()
 	lid, _ := res.LastInsertId()
 	return ra, lid, nil
+}
+
+// errReturningIDNotApplicable reports that PostgreSQL rejected an INSERT with
+// the appended RETURNING clause before executing it.
+var errReturningIDNotApplicable = errors.New("RETURNING id not applicable")
+
+// sqlQueryer is the subset of *sql.Conn used by insertReturningID.
+type sqlQueryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+// insertReturningID runs an INSERT with "RETURNING id" appended and reports
+// the rows written and the last integer id. The statement reaches the
+// database at most once: errors after execution are returned rather than
+// retried, and non-integer ids (TEXT, UUID) report a lastInsertID of 0. It
+// returns errReturningIDNotApplicable only when PostgreSQL rejected the
+// statement before running it, which leaves the caller free to execute the
+// original statement.
+func insertReturningID(ctx context.Context, q sqlQueryer, sqlStr string, params []any) (rowsAffected, lastInsertID int64, err error) {
+	rows, err := q.QueryContext(ctx, sqlStr+" RETURNING id", params...) // CodeQL[go/sql-injection]: sqlStr is intentionally caller-provided raw SQL for per-app sandbox execution
+	if err != nil {
+		if rejectedBeforeExecution(err) {
+			return 0, 0, errReturningIDNotApplicable
+		}
+		return 0, 0, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var id any
+		if err := rows.Scan(&id); err != nil {
+			return rowsAffected, lastInsertID, err
+		}
+		rowsAffected++
+		if v, ok := id.(int64); ok {
+			lastInsertID = v
+		}
+	}
+	if err := rows.Err(); err != nil {
+		if rowsAffected == 0 && rejectedBeforeExecution(err) {
+			return 0, 0, errReturningIDNotApplicable
+		}
+		return rowsAffected, lastInsertID, err
+	}
+	return rowsAffected, lastInsertID, nil
+}
+
+// rejectedBeforeExecution reports whether err is a PostgreSQL syntax or
+// analysis error (SQLSTATE class 42, e.g. 42703 undefined_column or 42601
+// syntax_error). These are raised before any row is written.
+func rejectedBeforeExecution(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && strings.HasPrefix(pgErr.Code, "42")
 }
 
 func (s *pgAppStateSQLStore) DropSchema(ctx context.Context, appSlug string) error {
